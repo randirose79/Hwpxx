@@ -5,13 +5,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
       - name: Build
         run: |
-          unzip -q HwpViewer.zip
+          ZIP=$(git log -1 --format= --name-only --diff-filter=AM -- '*.zip' | grep -v '^.github/' | head -1)
+          echo "사용할 파일: $ZIP"
+          unzip -q -o "$ZIP"
           cd HwpViewer
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
