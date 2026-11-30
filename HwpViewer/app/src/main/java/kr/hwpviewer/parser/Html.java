@@ -119,6 +119,166 @@ final class Html {
         o.append("</colgroup>");
     }
 
+    /** 이미지 픽셀 크기 {가로, 세로}. 알 수 없으면 null */
+    static int[] imageSize(byte[] d) {
+        String m = imageMime(d);
+        if (m == null) return null;
+        try {
+            switch (m) {
+                case "image/png":
+                    return new int[]{be32(d, 16), be32(d, 20)};
+                case "image/gif":
+                    return new int[]{Bin.u16(d, 6), Bin.u16(d, 8)};
+                case "image/bmp":
+                    return new int[]{Bin.i32(d, 18), Math.abs(Bin.i32(d, 22))};
+                case "image/jpeg": {
+                    int p = 2;
+                    while (p + 9 < d.length) {
+                        if ((d[p] & 0xff) != 0xFF) { p++; continue; }
+                        int mk = d[p + 1] & 0xff;
+                        if (mk == 0xD8 || mk == 0x01 || (mk >= 0xD0 && mk <= 0xD7) || mk == 0xFF) { p += mk == 0xFF ? 1 : 2; continue; }
+                        int len = ((d[p + 2] & 0xff) << 8) | (d[p + 3] & 0xff);
+                        if (mk >= 0xC0 && mk <= 0xCF && mk != 0xC4 && mk != 0xC8 && mk != 0xCC) {
+                            int h = ((d[p + 5] & 0xff) << 8) | (d[p + 6] & 0xff);
+                            int w = ((d[p + 7] & 0xff) << 8) | (d[p + 8] & 0xff);
+                            return new int[]{w, h};
+                        }
+                        p += 2 + len;
+                    }
+                    return null;
+                }
+                default:
+                    return null;
+            }
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static int be32(byte[] d, int o) {
+        return ((d[o] & 0xff) << 24) | ((d[o + 1] & 0xff) << 16) | ((d[o + 2] & 0xff) << 8) | (d[o + 3] & 0xff);
+    }
+
+    /**
+     * 그림 출력. 자르기(crop)가 있으면 보이는 부분만 표시.
+     * crop 좌표 단위는 이미지 픽셀×75(=HWPUNIT, 96dpi 기준), w·h는 표시 크기(HWPUNIT).
+     */
+    static void img(StringBuilder o, String url, int[] size, long w, long h,
+                    long cl, long ct, long cr, long cb, boolean page) {
+        boolean crop = false;
+        double x0 = 0, y0 = 0, cw = 0, ch = 0;
+        if (size != null && size[0] > 0 && size[1] > 0 && cr > cl && cb > ct) {
+            double iw = size[0], ih = size[1];
+            x0 = Math.max(0, cl / 75.0); y0 = Math.max(0, ct / 75.0);
+            double x1 = Math.min(iw, cr / 75.0), y1 = Math.min(ih, cb / 75.0);
+            cw = x1 - x0; ch = y1 - y0;
+            crop = cw > 1 && ch > 1 && (x0 > 1 || y0 > 1 || x1 < iw - 1 || y1 < ih - 1);
+            if (crop && w <= 0) { w = Math.round(cw * 75); h = Math.round(ch * 75); }
+        }
+        if (!crop) {
+            o.append("<img src=\"").append(esc(url)).append('"');
+            if (w > 0) o.append(" style=\"width:").append(px(w)).append("px").append(page && h > 0 ? ";height:" + px(h) + "px" : "").append('"');
+            o.append(" alt=\"\">");
+            return;
+        }
+        if (h <= 0) h = Math.round(w * ch / cw);
+        o.append("<span style=\"display:inline-block;position:relative;overflow:hidden;vertical-align:top;width:")
+                .append(px(w)).append("px;").append(page ? "height:" + px(h) + "px" : "max-width:100%;aspect-ratio:" + w + "/" + h)
+                .append("\"><img src=\"").append(esc(url)).append("\" alt=\"\" style=\"position:absolute;max-width:none;")
+                .append("width:").append(num(size[0] / cw * 100)).append("%;height:").append(num(size[1] / ch * 100))
+                .append("%;left:-").append(num(x0 / cw * 100)).append("%;top:-").append(num(y0 / ch * 100)).append("%\"></span>");
+    }
+
+    /** 회전(도)·뒤집기(1 좌우, 2 상하) 개체 감싸기. W·H: 회전 후 바깥 크기, w·h: 원래 크기 (HWPUNIT) */
+    static String rotateOpen(long W, long H, long w, long h, int rot, int flip) {
+        String tf = "rotate(" + rot + "deg)" + ((flip & 1) != 0 ? " scaleX(-1)" : "") + ((flip & 2) != 0 ? " scaleY(-1)" : "");
+        return "<span style=\"display:inline-block;position:relative;vertical-align:top;width:" + px(W) + "px;height:" + px(H)
+                + "px\"><span style=\"position:absolute;left:" + px((W - w) / 2) + "px;top:" + px((H - h) / 2) + "px;width:"
+                + px(w) + "px;height:" + px(h) + "px;transform:" + tf + ";transform-origin:50% 50%\">";
+    }
+
+    private static final String[][] EQ_WORDS = {
+            {"times", "×"}, {"TIMES", "×"}, {"div", "÷"}, {"DIV", "÷"}, {"pm", "±"}, {"PM", "±"},
+            {"le", "≤"}, {"LE", "≤"}, {"leq", "≤"}, {"LEQ", "≤"}, {"ge", "≥"}, {"GE", "≥"}, {"geq", "≥"}, {"GEQ", "≥"},
+            {"neq", "≠"}, {"NEQ", "≠"}, {"approx", "≈"}, {"inf", "∞"}, {"INF", "∞"}, {"infty", "∞"},
+            {"sum", "Σ"}, {"SUM", "Σ"}, {"int", "∫"}, {"INT", "∫"}, {"sqrt", "√"}, {"SQRT", "√"},
+            {"alpha", "α"}, {"beta", "β"}, {"gamma", "γ"}, {"delta", "δ"}, {"DELTA", "Δ"}, {"theta", "θ"},
+            {"lambda", "λ"}, {"mu", "μ"}, {"pi", "π"}, {"PI", "π"}, {"sigma", "σ"}, {"SIGMA", "Σ"}, {"phi", "φ"},
+            {"omega", "ω"}, {"OMEGA", "Ω"}, {"rho", "ρ"}, {"tau", "τ"}, {"epsilon", "ε"}, {"eta", "η"},
+            {"cdot", "·"}, {"CDOT", "·"}, {"deg", "°"}, {"DEG", "°"}, {"rarrow", "→"}, {"larrow", "←"}, {"over", "/"},
+            {"OVER", "/"}, {"rm", ""}, {"it", ""}, {"bold", ""}, {"RM", ""}, {"IT", ""}, {"left", ""}, {"right", ""},
+            {"LEFT", ""}, {"RIGHT", ""}};
+
+    /** 한글 수식 스크립트를 읽을 수 있는 글자로 간단히 변환 (위·아래 첨자 포함) */
+    static String equation(String src) {
+        StringBuilder t = new StringBuilder();
+        int i = 0, n = src.length();
+        while (i < n) {
+            char c = src.charAt(i);
+            if (Character.isLetter(c) && c < 128) {
+                int j = i;
+                while (j < n && Character.isLetter(src.charAt(j)) && src.charAt(j) < 128) j++;
+                String w = src.substring(i, j), r = null;
+                for (String[] e : EQ_WORDS) if (e[0].equals(w)) { r = e[1]; break; }
+                t.append(r != null ? r : w);
+                i = j;
+            } else if (c == '`' || c == '~') { t.append(' '); i++; }
+            else if (c == '#') { t.append("<br>"); i++; }
+            else { t.append(c); i++; }
+        }
+        // 첨자: _{..} ^{..} _x ^x
+        String x = t.toString();
+        StringBuilder o = new StringBuilder();
+        for (i = 0; i < x.length(); i++) {
+            char c = x.charAt(i);
+            if ((c == '_' || c == '^') && i + 1 < x.length()) {
+                String tag = c == '_' ? "sub" : "sup";
+                int j = i + 1;
+                while (j < x.length() && x.charAt(j) == ' ') j++;
+                String body;
+                if (j < x.length() && x.charAt(j) == '{') {
+                    int depth = 0, k = j;
+                    for (; k < x.length(); k++) {
+                        if (x.charAt(k) == '{') depth++;
+                        else if (x.charAt(k) == '}' && --depth == 0) break;
+                    }
+                    body = x.substring(j + 1, Math.min(k, x.length()));
+                    i = k;
+                } else {
+                    int k = j;
+                    while (k < x.length() && (Character.isLetterOrDigit(x.charAt(k)) || x.charAt(k) == '.')) k++;
+                    body = x.substring(j, k);
+                    i = k - 1;
+                }
+                o.append('<').append(tag).append('>').append(escKeepTags(body.replace("{", "").replace("}", ""))).append("</").append(tag).append('>');
+            } else if (c == '{' || c == '}') {
+                // 묶음 괄호는 생략
+            } else if (c == '<' && x.startsWith("<br>", i)) { o.append("<br>"); i += 3; }
+            else esc(o, c);
+        }
+        return o.toString().replaceAll(" {2,}", " ").trim();
+    }
+
+    private static String escKeepTags(String s) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            if (s.startsWith("<br>", i)) { sb.append("<br>"); i += 3; } else esc(sb, s.charAt(i));
+        }
+        return sb.toString();
+    }
+
+    private static final char[] B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toCharArray();
+
+    static String base64(byte[] b) {
+        StringBuilder o = new StringBuilder((b.length + 2) / 3 * 4);
+        for (int i = 0; i < b.length; i += 3) {
+            int v = (b[i] & 0xff) << 16 | (i + 1 < b.length ? (b[i + 1] & 0xff) << 8 : 0) | (i + 2 < b.length ? b[i + 2] & 0xff : 0);
+            o.append(B64[v >> 18 & 63]).append(B64[v >> 12 & 63])
+                    .append(i + 1 < b.length ? B64[v >> 6 & 63] : '=').append(i + 2 < b.length ? B64[v & 63] : '=');
+        }
+        return o.toString();
+    }
+
     static final String TAIL = "</body></html>";
 
     static String head() { return head(false, 0); }
@@ -141,11 +301,11 @@ final class Html {
                     + ".ln table,.ln .obj{line-height:normal;white-space:normal}"
                     + ".tw{margin:0}"
                     + "table{border-collapse:collapse;table-layout:fixed}"
-                    + "td{border:1px solid #000;padding:1px 2px;overflow:hidden}"
+                    + "td{border:1px solid #000;padding:1px 2px;overflow:visible}"
                     + ".obj{display:inline-block;vertical-align:top}"
                     + "img{max-width:none}"
                     + ".miss{display:inline-block;color:#888;border:1px dashed #bbb;padding:2px 8px;font-size:.85em}"
-                    + ".eq{font-family:serif;font-style:italic}"
+                    + ".eq{font-family:serif;font-style:italic;white-space:nowrap}"
                     + ".notes{margin:0 auto 12px;background:#fff;padding:16px;font-size:.9em;box-sizing:border-box;width:" + pageWidthPx + "px}"
                     + "sup.fn{font-size:.7em}"
                     + "</style></head><body>";
@@ -164,7 +324,7 @@ final class Html {
                 + ".obj{margin:4px 0}"
                 + "img{max-width:100%;height:auto}"
                 + ".miss{display:inline-block;color:#888;border:1px dashed #bbb;padding:2px 8px;font-size:.85em}"
-                + ".eq{font-family:monospace;background:#f2f4f7;padding:0 4px;border-radius:3px}"
+                + ".eq{font-family:serif;font-style:italic}"
                 + "hr.sec{border:0;border-top:1px dashed #c8c8c8;margin:28px 0}"
                 + ".notes{margin-top:28px;border-top:1px solid #aaa;padding-top:8px;font-size:.88em;color:#333}"
                 + "sup.fn{color:#1e5bd8}"

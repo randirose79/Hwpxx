@@ -49,6 +49,8 @@ final class HwpParser {
     private final List<String> faces = new ArrayList<>();
     private final Map<Integer, String> spanCss = new HashMap<>();
     private final Map<Integer, String> imgUrl = new HashMap<>();
+    private final Map<Integer, int[]> imgSize = new HashMap<>();
+    private static final int T_SHAPE_COMPONENT = 76;
     private final StringBuilder notes = new StringBuilder();
     private int noteNo = 0;
     private int depth = 0;
@@ -136,7 +138,7 @@ final class HwpParser {
                 if (page) {
                     long[] si = segInfo(r);
                     if (si != null) {
-                        if (prevLast >= 0 && si[0] < prevLast) { out.append("</div>").append(pageOpenHtml()); lastBottom = 0; }
+                        if (prevLast >= 0 && si[0] <= prevLast) { out.append("</div>").append(pageOpenHtml()); lastBottom = 0; }
                         long gap = si[0] - lastBottom;
                         if (gap > 0) extra = "margin-top:" + Html.px(gap) + "px;";
                         paraTop = si[0];
@@ -476,7 +478,7 @@ final class HwpParser {
             case "gso ": {
                 o.append("<div class=\"obj\">");
                 int before = o.length();
-                walkShape(c, o, c.d.length >= 20 ? Bin.u32(c.d, 16) : 0);
+                walkShape(c, o, c.d.length >= 24 ? Bin.u32(c.d, 16) : 0, c.d.length >= 24 ? Bin.u32(c.d, 20) : 0);
                 if (o.length() == before) o.setLength(before - "<div class=\"obj\">".length());
                 else o.append("</div>");
                 break;
@@ -504,29 +506,43 @@ final class HwpParser {
 
     private void renderEquation(Rec k, StringBuilder o) {
         String script = Bin.wstr(k.d, 6, Bin.u16(k.d, 4)).trim();
-        if (!script.isEmpty()) o.append("<span class=\"eq\">").append(Html.esc(script)).append("</span>");
+        if (!script.isEmpty()) o.append("<span class=\"eq\">").append(Html.equation(script)).append("</span>");
     }
 
-    private void walkShape(Rec r, StringBuilder o, long width) {
+    private void walkShape(Rec r, StringBuilder o, long width, long height) {
         for (Rec k : r.kids) {
             if (k.tag == T_PARA_HEADER) renderPara(k, o);
-            else if (k.tag == T_SHAPE_PICTURE) renderPicture(k, o, width);
+            else if (k.tag == T_SHAPE_PICTURE) renderPicture(k, o, width, height);
             else if (k.tag == T_CTRL_HEADER) renderCtrl(k, o);
             else if (k.tag == T_EQEDIT) renderEquation(k, o);
-            else walkShape(k, o, width);
+            else if (k.tag == T_SHAPE_COMPONENT && k.d.length >= 40) {
+                // 개체 요소: 맨 바깥 요소는 컨트롤 ID가 두 번 기록됨. 현재 크기(cur w/h) 사용
+                int b = Bin.i32(k.d, 0) == Bin.i32(k.d, 4) ? 4 : 0;
+                long cw = Bin.u32(k.d, b + 24), ch = Bin.u32(k.d, b + 28);
+                boolean okSize = cw > 0 && ch > 0 && cw < 2_000_000 && ch < 2_000_000;
+                int flip = Bin.i32(k.d, b + 32) & 3;
+                int rot = ((short) Bin.u16(k.d, b + 36)) % 360;
+                if (okSize && width > 0 && height > 0 && (rot != 0 || flip != 0)) {
+                    // 회전·뒤집힌 개체: 바깥 틀(회전 후 크기) 안에서 원래 크기로 그리고 돌림
+                    o.append(Html.rotateOpen(width, height, cw, ch, rot, flip));
+                    walkShape(k, o, cw, ch);
+                    o.append("</span></span>");
+                } else if (okSize) walkShape(k, o, cw, ch);
+                else walkShape(k, o, width, height);
+            } else walkShape(k, o, width, height);
         }
     }
 
-    private void renderPicture(Rec k, StringBuilder o, long width) {
+    private void renderPicture(Rec k, StringBuilder o, long width, long height) {
         int bin = k.d.length >= 73 ? Bin.u16(k.d, 71) : -1;
         String url = imageUrl(bin);
         if (url == null) {
             o.append("<span class=\"miss\">그림</span>");
             return;
         }
-        o.append("<img src=\"").append(Html.esc(url)).append('"');
-        if (width > 0) o.append(" style=\"width:").append(Html.px(width)).append("px\"");
-        o.append(" alt=\"\">");
+        byte[] d = k.d;
+        Html.img(o, url, imgSize.get(bin), width, height,
+                Bin.i32(d, 44), Bin.i32(d, 48), Bin.i32(d, 52), Bin.i32(d, 56), page);
     }
 
     private String imageUrl(int bin) {
@@ -542,7 +558,14 @@ final class HwpParser {
                     try { img = Bin.inflate(raw); } catch (HwpException ignored) { img = raw; }
                 }
                 String mime = Html.imageMime(img);
-                if (mime != null) url = sink.put(name.substring(name.lastIndexOf('/') + 1), mime, img);
+                String fname = name.substring(name.lastIndexOf('/') + 1);
+                if (mime != null) {
+                    url = sink.put(fname, mime, img);
+                    imgSize.put(bin, Html.imageSize(img));
+                } else if (WmfToSvg.isWmf(img)) {
+                    byte[] svg = WmfToSvg.convert(img); // CAD 도면 등 벡터 그림
+                    if (svg != null) url = sink.put(fname.replaceAll("\\.[^.]*$", "") + ".svg", "image/svg+xml", svg);
+                }
             }
         }
         imgUrl.put(bin, url);
@@ -552,12 +575,14 @@ final class HwpParser {
     private void renderTable(Rec c, StringBuilder o) {
         int cols = 1;
         long tableW = c.d.length >= 20 ? Bin.u32(c.d, 16) : 0;
+        int[] defPad = {141, 141, 141, 141}; // 표 기본 안 여백(왼·오·위·아래)
         List<Cell> cells = new ArrayList<>();
         Cell cur = null;
         int seq = 0;
         for (Rec k : c.kids) {
             if (k.tag == T_TABLE) {
                 cols = Math.max(1, Bin.u16(k.d, 6));
+                if (k.d.length >= 18) for (int q = 0; q < 4; q++) defPad[q] = Bin.u16(k.d, 10 + q * 2);
             } else if (k.tag == T_LIST_HEADER) {
                 cur = new Cell();
                 byte[] d = k.d;
@@ -569,7 +594,10 @@ final class HwpParser {
                     cur.w = Bin.u32(d, 16);
                     cur.h = Bin.u32(d, 20);
                     cur.valign = (Bin.i32(d, 4) >> 5) & 3;
-                    for (int q = 0; q < 4; q++) cur.pad[q] = Bin.u16(d, 24 + q * 2);
+                    for (int q = 0; q < 4; q++) {
+                        int v = Bin.u16(d, 24 + q * 2);
+                        cur.pad[q] = v == 0xFFFF ? defPad[q] : v; // 0xFFFF = 표 기본 여백 사용
+                    }
                     int bf = Bin.u16(d, 32);
                     if (bf >= 1 && bf <= fills.size()) cur.fill = fills.get(bf - 1);
                 } else {

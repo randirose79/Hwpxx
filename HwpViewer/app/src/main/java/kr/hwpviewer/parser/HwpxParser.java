@@ -36,6 +36,7 @@ final class HwpxParser {
     private final Map<String, String> fillColor = new HashMap<>();
     private final Map<String, String> binHref = new HashMap<>();
     private final Map<String, String> imgUrl = new HashMap<>();
+    private final Map<String, int[]> imgSize = new HashMap<>();
     private final StringBuilder notes = new StringBuilder();
     private int noteNo = 0;
     private int depth = 0;
@@ -203,7 +204,7 @@ final class HwpxParser {
                         if (!sg.isEmpty()) {
                             Element f = sg.get(0), l = sg.get(sg.size() - 1);
                             long first = num(f.getAttribute("vertpos")), last = num(l.getAttribute("vertpos"));
-                            if (prevLast >= 0 && first < prevLast) { out.append("</div>").append(pageOpenHtml()); lastBottom = 0; }
+                            if (prevLast >= 0 && first <= prevLast) { out.append("</div>").append(pageOpenHtml()); lastBottom = 0; }
                             long gap = first - lastBottom;
                             if (gap > 0) extra = "margin-top:" + Html.px(gap) + "px;";
                             paraTop = first;
@@ -503,7 +504,7 @@ final class HwpxParser {
             case "equation": {
                 Element sc = kid(e, "script");
                 String s = sc != null ? sc.getTextContent().trim() : "";
-                if (!s.isEmpty()) o.append("<span class=\"eq\">").append(Html.esc(s)).append("</span>");
+                if (!s.isEmpty()) o.append("<span class=\"eq\">").append(Html.equation(s)).append("</span>");
                 return;
             }
             case "footNote":
@@ -533,16 +534,19 @@ final class HwpxParser {
             o.append("<span class=\"miss\">그림</span>");
             return;
         }
-        long w = 0;
+        long w = 0, h = 0;
         Element cur = kid(pic, "curSz");
-        if (cur != null) w = num(cur.getAttribute("width"));
+        if (cur != null) { w = num(cur.getAttribute("width")); h = num(cur.getAttribute("height")); }
         if (w <= 0) {
             Element sz = kid(pic, "sz");
-            if (sz != null) w = num(sz.getAttribute("width"));
+            if (sz != null) { w = num(sz.getAttribute("width")); h = num(sz.getAttribute("height")); }
         }
-        o.append("<div class=\"obj\"><img src=\"").append(Html.esc(url)).append('"');
-        if (w > 0) o.append(" style=\"width:").append(Html.px(w)).append("px\"");
-        o.append(" alt=\"\"></div>");
+        Element clip = kid(pic, "imgClip");
+        o.append("<div class=\"obj\">");
+        Html.img(o, url, imgSize.get(ref), w, h,
+                clip != null ? num(clip.getAttribute("left")) : 0, clip != null ? num(clip.getAttribute("top")) : 0,
+                clip != null ? num(clip.getAttribute("right")) : 0, clip != null ? num(clip.getAttribute("bottom")) : 0, page);
+        o.append("</div>");
     }
 
     private String imageUrl(String id) {
@@ -560,9 +564,16 @@ final class HwpxParser {
         }
         String url = null;
         String mime = Html.imageMime(data);
-        if (mime != null) {
+        if (mime == null && WmfToSvg.isWmf(data)) {
+            byte[] svg = WmfToSvg.convert(data);
+            if (svg != null) {
+                String name = href.substring(href.lastIndexOf('/') + 1).replaceAll("\\.[^.]*$", "") + ".svg";
+                url = sink.put(name, "image/svg+xml", svg);
+            }
+        } else if (mime != null) {
             String name = href.substring(href.lastIndexOf('/') + 1);
             url = sink.put(name, mime, data);
+            imgSize.put(id, Html.imageSize(data));
         }
         imgUrl.put(id, url);
         return url;
@@ -611,7 +622,8 @@ final class HwpxParser {
                 if (page) {
                     if (w > 0) st.append("width:").append(Html.px(w)).append("px;");
                     if (hgt > 0) st.append("height:").append(Html.px(hgt)).append("px;");
-                    Element cm = kid(tc, "cellMargin");
+                    Element cm = "0".equals(tc.getAttribute("hasMargin")) ? kid(tbl, "inMargin") : kid(tc, "cellMargin");
+                    if (cm == null) cm = kid(tbl, "inMargin");
                     if (cm != null) st.append("padding:").append(Html.px(num(cm.getAttribute("top")))).append("px ")
                             .append(Html.px(num(cm.getAttribute("right")))).append("px ")
                             .append(Html.px(num(cm.getAttribute("bottom")))).append("px ")
