@@ -1,0 +1,44 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'kr.hwpviewer'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'kr.hwpviewer'
+        minSdk 24
+        targetSdk 34
+        versionCode 3
+        versionName '1.2'
+    }
+
+    // 개인 설치용 고정 서명 키 — 빌드마다 같은 키라서 새 버전을 덮어 설치할 수 있음
+    signingConfigs {
+        personal {
+            storeFile file('hwpviewer.jks')
+            storePassword 'hwpviewer'
+            keyAlias 'hwpviewer'
+            keyPassword 'hwpviewer'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.personal
+        }
+        debug {
+            signingConfig signingConfigs.personal
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+        encoding 'UTF-8'
+    }
+}
+
+// 외부 라이브러리 없음 — 순수 Android SDK만 사용

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="@color/bg" android:orientation="vertical" android:padding="16dp">
+
+    <Button
+        android:id="@+id/btnOpen"
+        android:layout_width="match_parent" android:layout_height="64dp"
+        android:background="@drawable/btn_open" android:stateListAnimator="@null"
+        android:text="한글 문서 열기  (HWP · HWPX)"
+        android:textColor="#FFFFFF" android:textSize="17sp" android:textStyle="bold" />
+
+    <TextView
+        android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:layout_marginTop="24dp" android:layout_marginBottom="6dp"
+        android:text="최근 문서" android:textColor="#555555" android:textSize="14sp" android:textStyle="bold" />
+
+    <FrameLayout android:layout_width="match_parent" android:layout_height="match_parent">
+        <ListView
+            android:id="@+id/list"
+            android:layout_width="match_parent" android:layout_height="match_parent"
+            android:divider="#E2E5EC" android:dividerHeight="1dp" />
+        <TextView
+            android:id="@+id/empty"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="40dp" android:gravity="center" android:lineSpacingExtra="4dp"
+            android:text="아직 연 문서가 없습니다.\n파일 앱이나 카카오톡에서 HWP 파일을 눌러\n'한글뷰어'로 열 수도 있습니다."
+            android:textColor="#888888" android:textSize="14sp" />
+    </FrameLayout>
+</LinearLayout>
