@@ -62,7 +62,7 @@ public class ViewerActivity extends Activity {
         setContentView(root);
 
         WebSettings s = web.getSettings();
-        s.setJavaScriptEnabled(false);
+        s.setJavaScriptEnabled(true);     // 쪽 높이 보정용 짧은 스크립트(앱이 만든 HTML만 표시)
         s.setAllowFileAccess(true);        // 변환 결과·그림(앱 캐시 폴더) 표시용
         s.setAllowContentAccess(false);
         s.setBuiltInZoomControls(true);    // 두 손가락 확대/축소
