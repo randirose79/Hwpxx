@@ -69,9 +69,9 @@ final class Html {
     /**
      * 쪽 위 고정 위치 개체(글자처럼 취급 아님)의 절대 위치 CSS. 좌표는 모두 HWPUNIT.
      * vRel: 0 종이, 1 쪽, 2 문단 / hRel: 0 종이, 1 쪽, 2 단, 3 문단
-     * align: 0 위·왼쪽, 1 가운데, 2 아래·오른쪽 / wrap: 4 글 뒤로, 5 글 앞으로
+     * align: 0 위·왼쪽, 1 가운데, 2 아래·오른쪽 / wrap: 0 어울림, 1 자리 차지, 2 글 뒤로, 3 글 앞으로
      */
-    static String floatCss(long[] g, int vRel, int vAlign, int hRel, int hAlign,
+    static String floatCss(long[] g, long[] origin, int vRel, int vAlign, int hRel, int hAlign,
                            long vOff, long hOff, long w, long h, long paraTop, int wrap) {
         long pw = g[0], ph = g[1], ml = g[2], mr = g[3], mt = g[4], mb = g[5], mh = g[6], mf = g[7], mg = g[8];
         long x0, xw, y0, yh;
@@ -81,8 +81,19 @@ final class Html {
         else { y0 = mt + mh + paraTop; yh = 0; }
         long x = hAlign == 1 ? x0 + (xw - w) / 2 + hOff : hAlign == 2 ? x0 + xw - w - hOff : x0 + hOff;
         long y = (vAlign == 1 && yh > 0) ? y0 + (yh - h) / 2 + vOff : (vAlign == 2 && yh > 0) ? y0 + yh - h - vOff : y0 + vOff;
+        x -= origin[0];
+        y -= origin[1];
         return "<div class=\"fl\" style=\"left:" + px(x) + "px;top:" + px(y) + "px;width:" + px(w) + "px;z-index:"
-                + (wrap == 4 ? -1 : wrap == 5 ? 3 : 1) + "\">";
+                + (wrap == 2 ? -1 : wrap == 3 ? 3 : 1) + "\">";
+    }
+
+    /** 표 칸 안에서 띄운 개체: 칸 기준 위치(가운데·오른쪽 정렬 포함)에 겹쳐 놓음. cellW: 칸 안쪽 폭(HWPUNIT, 모르면 0) */
+    static String cellFloatCss(long hOff, long vOff, long w, int wrap, int hAlign, long cellW) {
+        long x = hOff;
+        if (cellW > 0 && hAlign == 1) x = (cellW - w) / 2 + hOff;
+        else if (cellW > 0 && hAlign == 2) x = cellW - w - hOff;
+        return "<div class=\"fl\" style=\"left:" + px(x) + "px;top:" + px(vOff) + "px;width:" + px(w) + "px;z-index:"
+                + (wrap == 2 ? 0 : 3) + "\">";
     }
 
     /** 표 칸 너비 계산: 한 칸짜리 셀 → 확정, 병합 셀로 나머지 추정 */
@@ -279,7 +290,45 @@ final class Html {
         return o.toString();
     }
 
-    static final String TAIL = "</body></html>";
+    /** 글자 하나의 대략적인 폭(em). 장평 보정 계산용 */
+    static double charEm(char c) {
+        if (c >= 0x1100 && (c <= 0x11FF || (c >= 0x2E80 && c <= 0xA4CF) || (c >= 0xAC00 && c <= 0xD7A3)
+                || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFF00 && c <= 0xFF60) || (c >= 0x3130 && c <= 0x318F))) return 1.0;
+        if (c == ' ' || c == '\u00A0') return 0.28;
+        if (c >= '0' && c <= '9') return 0.55;
+        if (c >= 'A' && c <= 'Z') return 0.65;
+        if (c >= 'a' && c <= 'z') return 0.5;
+        if (c >= 0x2000 && c < 0x2E80) return 0.9;
+        return 0.4;
+    }
+
+    private static final double[] LINE_MM = {0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0};
+
+    /** HWP 선 종류·굵기(번호)·색 → CSS border 값 */
+    static String border(int type, int thick, int color) {
+        double mm = LINE_MM[Math.max(0, Math.min(LINE_MM.length - 1, thick))];
+        return borderCss(type, mm, colorRef(color));
+    }
+
+    /** type: 0 없음, 1 실선, 2 긴 점선, 3 점선, 4·5 일점·이점쇄선, 6 긴 파선, 7 원형 점선, 8~11 이중선 */
+    static String borderCss(int type, double mm, String color) {
+        if (type <= 0) return "none";
+        double px = Math.max(0.75, mm * 96 / 25.4);
+        String style;
+        switch (type) {
+            case 2: case 4: case 5: case 6: style = "dashed"; break;
+            case 3: case 7: style = "dotted"; break;
+            case 8: case 9: case 10: case 11: style = "double"; px = Math.max(3, px); break;
+            default: style = "solid";
+        }
+        return num(px) + "px " + style + " " + color;
+    }
+
+    /** 쪽 보기: 내용이 용지보다 길면(한글은 다음 쪽으로 나누는 표 등) 그 쪽만 늘려 가려지지 않게 함 */
+    static final String TAIL = "<script>(function(){var ps=document.querySelectorAll('.page');"
+            + "for(var i=0;i<ps.length;i++){var p=ps[i],m=p.clientHeight,k=p.children;"
+            + "for(var j=0;j<k.length;j++){var b=k[j].offsetTop+k[j].offsetHeight;if(b>m)m=b+24;}"
+            + "if(m>p.clientHeight)p.style.height=m+'px';}})();</script></body></html>";
 
     static String head() { return head(false, 0); }
 
@@ -297,11 +346,16 @@ final class Html {
                     + "box-shadow:0 1px 4px rgba(0,0,0,.25);overflow:visible}"
                     + ".p{margin:0}"
                     + ".ln{white-space:nowrap;overflow:visible}"
+                    + ".ap{position:absolute}"
                     + ".fl{position:absolute}.fl .tw,.fl .obj{margin:0}"
                     + ".ln table,.ln .obj{line-height:normal;white-space:normal}"
+                    + ".ln .tw,.ln .obj{display:inline-block;vertical-align:top;text-align:left;text-align-last:auto}"
                     + ".tw{margin:0}"
                     + "table{border-collapse:collapse;table-layout:fixed}"
-                    + "td{border:1px solid #000;padding:1px 2px;overflow:visible}"
+                    + "td{border:none;padding:1px 2px;overflow:visible;position:relative;box-sizing:border-box}"
+                    + ".cb{display:flex;flex-direction:column;overflow:visible}"
+                    + ".cp{position:absolute;left:0;right:0}"
+                    + ".cap{margin:2px 0}"
                     + ".obj{display:inline-block;vertical-align:top}"
                     + "img{max-width:none}"
                     + ".miss{display:inline-block;color:#888;border:1px dashed #bbb;padding:2px 8px;font-size:.85em}"

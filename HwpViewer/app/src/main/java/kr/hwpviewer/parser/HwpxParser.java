@@ -34,6 +34,7 @@ final class HwpxParser {
     private final Map<String, String> charCss = new HashMap<>();
     private final Map<String, String> paraCss = new HashMap<>();
     private final Map<String, String> fillColor = new HashMap<>();
+    private final Map<String, String> fillBorder = new HashMap<>();
     private final Map<String, String> binHref = new HashMap<>();
     private final Map<String, String> imgUrl = new HashMap<>();
     private final Map<String, int[]> imgSize = new HashMap<>();
@@ -44,7 +45,8 @@ final class HwpxParser {
 
     private final boolean page;
     private final Map<String, Integer> paraAlign = new HashMap<>();
-    private long paraTop = 0;
+    private long paraTop = 0;   // 문단 기준 개체의 기준점(문단이 원래 시작할 자리)
+    private long apTop = 0;     // 문단 상자의 실제 위치
     private boolean inFloat = false;
     private long pw = 59528, ph = 84188, ml = 8504, mr = 8504, mt = 5668, mb = 4252, mh = 4252, mf = 4252, mg = 0;
 
@@ -149,9 +151,26 @@ final class HwpxParser {
         return new ArrayList<>(m.values());
     }
 
+    private boolean anchored = true; // 줄 배치 정보가 있는 구역: 문단을 저장된 위치에 고정
+
     private String pageOpenHtml() {
-        return "<div class=\"page\" style=\"width:" + Html.px(pw) + "px;min-height:" + Html.px(ph) + "px;padding:"
-                + Html.px(mt + mh) + "px " + Html.px(mr) + "px " + Html.px(mb + mf) + "px " + Html.px(ml + mg) + "px\">";
+        if (!anchored) {
+            // 줄 배치 정보가 없는 문서(다른 프로그램이 만든 HWP 등): 여백 안에서 흐름 배치
+            return "<div class=\"page\" style=\"width:" + Html.px(pw) + "px;height:" + Html.px(ph) + "px;padding:"
+                    + Html.px(mt + mh) + "px " + Html.px(mr) + "px " + Html.px(mb + mf) + "px " + Html.px(ml + mg) + "px\">";
+        }
+        return "<div class=\"page\" style=\"width:" + Html.px(pw) + "px;height:" + Html.px(ph) + "px\">";
+    }
+
+    /** 쪽 보기: 문단을 한글이 저장한 세로 위치(본문 기준 HWPUNIT)에 그대로 놓는다 → 오차가 쌓이지 않음 */
+    private String apOpen(long vert) {
+        return "<div class=\"ap\" style=\"top:" + Html.px(mt + mh + vert) + "px;left:" + Html.px(ml + mg) + "px;width:"
+                + Html.px(pw - ml - mr - mg) + "px\">";
+    }
+
+    /** 띄운 개체 좌표(종이 기준)를 현재 문단 상자 기준으로 바꾸기 위한 원점 */
+    private long[] floatOrigin() {
+        return page && anchored ? new long[]{ml + mg, mt + mh + apTop} : new long[]{0, 0};
     }
 
     private void readPage(Element sec) {
@@ -192,27 +211,37 @@ final class HwpxParser {
                 if (sec == null) continue;
                 readPage(sec);
                 if (!headDone) { w.write(Html.head(page, Html.px(pw))); headDone = true; }
+                anchored = false;
+                for (Element p : kids(sec)) if (local(p).equals("p") && !segs(p).isEmpty()) { anchored = true; break; }
                 if (page) out.append(pageOpenHtml());
                 else if (count > 0) out.append("<hr class=\"sec\">");
                 count++;
-                long prevLast = -1, lastBottom = 0;
+                long prevLast = -1, lastBottom = 0, prevEnd = 0, prevLineH = 0;
                 for (Element p : kids(sec)) {
                     if (!local(p).equals("p")) continue;
-                    String extra = "";
-                    if (page) {
+                    if (page && anchored) {
                         List<Element> sg = segs(p);
+                        long top = lastBottom;
+                        long anchor = lastBottom;
                         if (!sg.isEmpty()) {
                             Element f = sg.get(0), l = sg.get(sg.size() - 1);
                             long first = num(f.getAttribute("vertpos")), last = num(l.getAttribute("vertpos"));
-                            if (prevLast >= 0 && first <= prevLast) { out.append("</div>").append(pageOpenHtml()); lastBottom = 0; }
-                            long gap = first - lastBottom;
-                            if (gap > 0) extra = "margin-top:" + Html.px(gap) + "px;";
-                            paraTop = first;
+                            if (prevLast >= 0 && (first <= prevLast || first < prevEnd - Math.max(1000, prevLineH / 2))) { out.append("</div>").append(pageOpenHtml()); anchor = 0; }
+                            if (prevLast < 0) anchor = 0;
+                            top = first;
                             lastBottom = last + num(l.getAttribute("vertsize")) + num(l.getAttribute("spacing"));
+                            prevEnd = last + num(l.getAttribute("vertsize"));
+                            prevLineH = num(l.getAttribute("vertsize"));
                             prevLast = last;
                         }
+                        paraTop = Math.min(top, anchor);
+                        apTop = top;
+                        out.append(apOpen(top));
+                        renderP(p, out, "");
+                        out.append("</div>");
+                    } else {
+                        renderP(p, out, "");
                     }
-                    renderP(p, out, extra);
                     if (out.length() > 128 * 1024) { w.append(out); out.setLength(0); }
                 }
                 if (page) out.append("</div>");
@@ -260,6 +289,11 @@ final class HwpxParser {
                     if (Html.isSerif(hangulFaces.get(k.getAttribute("hangul")))) s.append("font-family:serif;");
                 }
             }
+            Element spc = kid(cp, "spacing");
+            if (page && spc != null) {
+                long v = num(spc.getAttribute("hangul"));
+                if (v != 0) s.append("letter-spacing:").append(Html.num(v / 100.0)).append("em;");
+            }
             if (ul && st) s.append("text-decoration:underline line-through;");
             else if (ul) s.append("text-decoration:underline;");
             else if (st) s.append("text-decoration:line-through;");
@@ -284,11 +318,37 @@ final class HwpxParser {
         }
 
         for (Element bf : all(h, "borderFill")) {
+            StringBuilder bc = new StringBuilder();
+            for (String side : new String[]{"left", "right", "top", "bottom"}) {
+                Element b = kid(bf, side + "Border");
+                if (b == null) continue;
+                bc.append("border-").append(side).append(':').append(Html.borderCss(lineType(b.getAttribute("type")),
+                        mm(b.getAttribute("width")), b.getAttribute("color").startsWith("#") ? b.getAttribute("color") : "#000000")).append(';');
+            }
+            fillBorder.put(bf.getAttribute("id"), bc.toString());
             Element wb = first(bf, "winBrush");
             if (wb == null) continue;
             String c = wb.getAttribute("faceColor");
             if (c.startsWith("#") && c.length() == 7 && !c.equalsIgnoreCase("#FFFFFF")) fillColor.put(bf.getAttribute("id"), c);
         }
+    }
+
+    private static int lineType(String t) {
+        switch (t.toUpperCase(Locale.ROOT)) {
+            case "NONE": case "": return 0;
+            case "DASH": return 2;
+            case "DOT": return 3;
+            case "DASH_DOT": return 4;
+            case "DASH_DOT_DOT": return 5;
+            case "LONG_DASH": return 6;
+            case "CIRCLE": return 7;
+            case "DOUBLE_SLIM": case "SLIM_THICK": case "THICK_SLIM": case "SLIM_THICK_SLIM": return 8;
+            default: return 1;
+        }
+    }
+
+    private static double mm(String w) {
+        try { return Double.parseDouble(w.replace("mm", "").trim()); } catch (Exception e) { return 0.12; }
     }
 
     private void parseManifest() {
@@ -392,8 +452,10 @@ final class HwpxParser {
                         if (inSpan) { o.append("</span>"); inSpan = false; }
                         o.append("</div>");
                         li[0]++;
-                        if (depth == 1 && vt[li[0]] < vt[li[0] - 1]) {
-                            o.append("</div></div>").append(pageOpenHtml()).append("<div class=\"p\">");
+                        if (depth == 1 && anchored && vt[li[0]] < vt[li[0] - 1]) {
+                            o.append("</div></div></div>").append(pageOpenHtml()).append(apOpen(vt[li[0]])).append("<div class=\"p\">");
+                            apTop = vt[li[0]];
+                            paraTop = 0;
                         }
                         openLine.run();
                         prevSpace[0] = true;
@@ -406,6 +468,17 @@ final class HwpxParser {
                     else { Html.esc(o, c); prevSpace[0] = false; }
                 }
                 if (inSpan) o.append("</span>");
+            }
+        }
+        if (depth == 1 && anchored) {
+            for (int q = li[0] + 1; q < n; q++) {
+                if (vt[q] < vt[q - 1]) {
+                    o.append("</div></div></div>").append(pageOpenHtml()).append(apOpen(vt[q])).append("<div class=\"p\">");
+                    apTop = vt[q];
+                    paraTop = 0;
+                    li[0] = q;
+                    openLine.run();
+                }
             }
         }
         o.append("</div></div>");
@@ -482,11 +555,25 @@ final class HwpxParser {
             long w = sz != null ? num(sz.getAttribute("width")) : 0, h = sz != null ? num(sz.getAttribute("height")) : 0;
             if ((tac.equals("0") || tac.equalsIgnoreCase("false")) && w > 0) {
                 String wrap = e.getAttribute("textWrap").toUpperCase(Locale.ROOT);
-                o.append(Html.floatCss(new long[]{pw, ph, ml, mr, mt, mb, mh, mf, mg},
+                o.append(Html.floatCss(new long[]{pw, ph, ml, mr, mt, mb, mh, mf, mg}, floatOrigin(),
                         rel(pos.getAttribute("vertRelTo"), false), align(pos.getAttribute("vertAlign")),
                         rel(pos.getAttribute("horzRelTo"), true), align(pos.getAttribute("horzAlign")),
                         num(pos.getAttribute("vertOffset")), num(pos.getAttribute("horzOffset")), w, h, paraTop,
-                        wrap.equals("BEHIND_TEXT") ? 4 : wrap.equals("IN_FRONT_OF_TEXT") ? 5 : 0));
+                        wrap.equals("BEHIND_TEXT") ? 2 : wrap.equals("IN_FRONT_OF_TEXT") ? 3 : wrap.equals("TOP_AND_BOTTOM") ? 1 : 0));
+                inFloat = true;
+                try { renderObjectBody(e, o); } finally { inFloat = false; }
+                o.append("</div>");
+                return;
+            }
+        }
+        if (page && depth > 1 && pos != null) {
+            String tac = pos.getAttribute("treatAsChar");
+            String wrap = e.getAttribute("textWrap").toUpperCase(Locale.ROOT);
+            Element sz = kid(e, "sz");
+            long w = sz != null ? num(sz.getAttribute("width")) : 0;
+            if ((tac.equals("0") || tac.equalsIgnoreCase("false")) && w > 0 && (wrap.equals("BEHIND_TEXT") || wrap.equals("IN_FRONT_OF_TEXT"))) {
+                o.append(Html.cellFloatCss(num(pos.getAttribute("horzOffset")), num(pos.getAttribute("vertOffset")), w,
+                        wrap.equals("BEHIND_TEXT") ? 2 : 3, align(pos.getAttribute("horzAlign")), 0));
                 inFloat = true;
                 try { renderObjectBody(e, o); } finally { inFloat = false; }
                 o.append("</div>");
@@ -564,7 +651,13 @@ final class HwpxParser {
         }
         String url = null;
         String mime = Html.imageMime(data);
-        if (mime == null && WmfToSvg.isWmf(data)) {
+        if (mime == null && TiffToBmp.isTiff(data)) {
+            byte[] bmp = TiffToBmp.convert(data);
+            if (bmp != null) {
+                url = sink.put(href.substring(href.lastIndexOf('/') + 1).replaceAll("\\.[^.]*$", "") + ".bmp", "image/bmp", bmp);
+                imgSize.put(id, Html.imageSize(bmp));
+            }
+        } else if (mime == null && WmfToSvg.isWmf(data)) {
             byte[] svg = WmfToSvg.convert(data);
             if (svg != null) {
                 String name = href.substring(href.lastIndexOf('/') + 1).replaceAll("\\.[^.]*$", "") + ".svg";
@@ -580,6 +673,16 @@ final class HwpxParser {
     }
 
     private void renderTable(Element tbl, StringBuilder o) {
+        Element capEl = kid(tbl, "caption");
+        StringBuilder cap = new StringBuilder();
+        if (capEl != null) { Element sl = kid(capEl, "subList"); if (sl != null) for (Element p : kids(sl)) if (local(p).equals("p")) renderP(p, cap); }
+        boolean capTop = capEl != null && "TOP".equalsIgnoreCase(capEl.getAttribute("side"));
+        if (cap.length() > 0 && capTop) o.append("<div class=\"cap\">").append(cap).append("</div>");
+        renderTableBody(tbl, o);
+        if (cap.length() > 0 && !capTop) o.append("<div class=\"cap\">").append(cap).append("</div>");
+    }
+
+    private void renderTableBody(Element tbl, StringBuilder o) {
         o.append("<div class=\"tw\"><table");
         Element tsz = kid(tbl, "sz");
         long tableW = tsz != null ? num(tsz.getAttribute("width")) : 0;
@@ -635,10 +738,52 @@ final class HwpxParser {
                         .append("width:").append(Html.px(w)).append("px;");
                 String bg = fillColor.get(tc.getAttribute("borderFillIDRef"));
                 if (bg != null) st.append("background:").append(bg).append(';');
+                String bd = fillBorder.get(tc.getAttribute("borderFillIDRef"));
+                st.append(bd != null ? bd : "border:1px solid #000;");
                 if (st.length() > 0) o.append(" style=\"").append(st).append('"');
                 o.append('>');
                 Element sub = kid(tc, "subList");
-                if (sub != null) for (Element p : kids(sub)) if (local(p).equals("p")) renderP(p, o);
+                // 칸 높이: 저장값은 최소 높이 → 줄 배치 정보로 구한 내용 높이와 비교
+                long content = -1;
+                boolean allEmpty = true;
+                if (sub != null) for (Element p : kids(sub)) {
+                    if (!local(p).equals("p")) continue;
+                    List<Element> sg = segs(p);
+                    if (!sg.isEmpty()) {
+                        Element l = sg.get(sg.size() - 1);
+                        content = Math.max(content, num(l.getAttribute("vertpos")) + num(l.getAttribute("vertsize")));
+                    }
+                    if (!p.getTextContent().trim().isEmpty() || first(p, "pic") != null || first(p, "tbl") != null) allEmpty = false;
+                }
+                boolean box = page && hgt > 0 && (content >= 0 || allEmpty);
+                if (box) {
+                    Element cm2 = "0".equals(tc.getAttribute("hasMargin")) ? kid(tbl, "inMargin") : kid(tc, "cellMargin");
+                    long padV = cm2 != null ? Html.px(num(cm2.getAttribute("top"))) + Html.px(num(cm2.getAttribute("bottom"))) : 0;
+                    long innerH = Math.max(0, Html.px(hgt) - padV - 1);
+                    if (content >= 0) innerH = Math.max(innerH, Html.px(content));
+                    String va2 = sub != null ? sub.getAttribute("vertAlign").toUpperCase(Locale.ROOT) : "";
+                    o.append("<div class=\"cb\" style=\"height:").append(innerH).append("px;justify-content:")
+                            .append(va2.equals("CENTER") ? "center" : va2.equals("BOTTOM") ? "flex-end" : "flex-start").append("\">");
+                }
+                boolean allSeg = sub != null;
+                if (sub != null) for (Element p : kids(sub)) if (local(p).equals("p") && segs(p).isEmpty()) { allSeg = false; break; }
+                if (box && allSeg) {
+                    // 칸 안 문단을 저장된 세로 위치에 고정
+                    o.setLength(o.lastIndexOf("<div class=\"cb\""));
+                    Element cm3 = "0".equals(tc.getAttribute("hasMargin")) ? kid(tbl, "inMargin") : kid(tc, "cellMargin");
+                    long padV3 = cm3 != null ? Html.px(num(cm3.getAttribute("top"))) + Html.px(num(cm3.getAttribute("bottom"))) : 0;
+                    double inner = Math.max(Math.max(0, Html.px(hgt) - padV3 - 1), content / 75.0);
+                    String va3 = sub.getAttribute("vertAlign").toUpperCase(Locale.ROOT);
+                    double off = Math.max(0, va3.equals("CENTER") ? (inner - content / 75.0) / 2 : va3.equals("BOTTOM") ? inner - content / 75.0 : 0);
+                    o.append("<div class=\"cb\" style=\"height:").append(Html.num(inner)).append("px;display:block;position:relative\">");
+                    for (Element p : kids(sub)) {
+                        if (!local(p).equals("p")) continue;
+                        o.append("<div class=\"cp\" style=\"top:").append(Html.num(off + num(segs(p).get(0).getAttribute("vertpos")) / 75.0)).append("px\">");
+                        renderP(p, o);
+                        o.append("</div>");
+                    }
+                } else if (sub != null) for (Element p : kids(sub)) if (local(p).equals("p")) renderP(p, o);
+                if (box) o.append("</div>");
                 o.append("</td>");
             }
             o.append("</tr>");
