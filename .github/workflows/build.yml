@@ -1,5 +1,7 @@
 name: Build APK
 on: [push, workflow_dispatch]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -11,11 +13,20 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Build
+      - name: Unpack zip into repo (one time)
+        if: hashFiles('HwpViewer/settings.gradle') == ''
         run: |
           ZIP=$(git log -1 --format= --name-only --diff-filter=AM -- '*.zip' | grep -v '^.github/' | head -1)
-          echo "사용할 파일: $ZIP"
+          echo "풀 파일: $ZIP"
           unzip -q -o "$ZIP"
+          git rm -q --ignore-unmatch *.zip .github/workflows/*.zip
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add HwpViewer
+          git commit -m "zip 풀어서 소스 파일로 저장"
+          git push
+      - name: Build
+        run: |
           cd HwpViewer
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
